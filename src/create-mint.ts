@@ -1,31 +1,21 @@
-import type { Client } from "./src/client";
+import type { Client } from "./client";
 import {
   appendTransactionMessageInstructions,
-  appendTransactionMessageInstruction,
   createTransactionMessage,
   generateKeyPairSigner,
   pipe,
   setTransactionMessageFeePayer,
   setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  assertIsSendableTransaction,
+  SendableTransaction,
 } from "@solana/kit";
 import { getCreateAccountInstruction } from "@solana-program/system";
-import {
-  estimateComputeUnitLimitFactory,
-  getSetComputeUnitLimitInstruction,
-  getSetComputeUnitPriceInstruction,
-} from "@solana-program/compute-budget";
 import {
   getInitializeMintInstruction,
   getMintSize,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
-
-const setComputeLimitIx = getSetComputeUnitLimitInstruction({
-  units: 50_000,
-});
-const setComputePriceIx = getSetComputeUnitPriceInstruction({
-  microLamports: 10_000,
-});
 
 export async function createMint(
   client: Client,
@@ -53,7 +43,7 @@ export async function createMint(
   const { value: latestBlockhash } = await client.rpc
     .getLatestBlockhash()
     .send();
-  const txMsg = pipe(
+  const txMsg = await pipe(
     createTransactionMessage({ version: 0 }),
     (tx) => setTransactionMessageFeePayer(client.wallet.address, tx),
     (tx) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, tx),
@@ -62,13 +52,22 @@ export async function createMint(
         [createAccountIx, initializeMintIx],
         tx
       ),
+    (tx) => client.estimateAndSetComputeUnitLimit(tx)
   );
 
-  const estimateComputeUnitLimit = estimateComputeUnitLimitFactory({ rpc: client.rpc })
-  const computeUnitsEstimate = await estimateComputeUnitLimit(txMsg);
+  const transaction = await signTransactionMessageWithSigners(txMsg);
+  assertIsSendableTransaction(transaction);
+  
+  await client.sendAndConfirmTransaction(
+    {
+      ...transaction,
+      lifetimeConstraint: {
+        lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+      },
+    },
+    { commitment: "confirmed" }
+  );
 
-  const txMsgWithComputeLimit = appendTransactionMessageInstruction(
-    getSetComputeUnitLimitInstruction({ units: computeUnitsEstimate }),
-    txMsg
-  )
+  return mint.address
+
 }

@@ -10,16 +10,27 @@ import {
   createSolanaRpc,
   createSolanaRpcSubscriptions,
   createKeyPairSignerFromBytes,
+  appendTransactionMessageInstruction,
+  BaseTransactionMessage,
+  TransactionMessageWithFeePayer,
+  sendAndConfirmTransactionFactory
 } from "@solana/kit";
+import {
+  estimateComputeUnitLimitFactory,
+  getSetComputeUnitLimitInstruction,
+} from "@solana-program/compute-budget";
 
 import provider from "../provider-wallet.json";
 
 export type Client = {
+  estimateAndSetComputeUnitLimit: ReturnType<
+    typeof estimateAndSetComputeUnitLimitFactory
+  >;
   rpc: Rpc<SolanaRpcApi>;
   rpcSubscriptions: RpcSubscriptions<SolanaRpcSubscriptionsApi>;
+  sendAndConfirmTransaction: ReturnType<typeof sendAndConfirmTransactionFactory>;
   wallet: TransactionSigner & MessageSigner;
 };
-
 let client: Client | undefined;
 export async function createClient(): Promise<Client> {
   if (!client) {
@@ -40,8 +51,38 @@ export async function createClient(): Promise<Client> {
       commitment: "confirmed",
     });
 
+    const estimateAndSetComputeUnitLimit =
+      estimateAndSetComputeUnitLimitFactory({ rpc });
+    
+    const sendAndConfirmTransaction = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
+
     // Store the client.
-    client = { rpc, rpcSubscriptions, wallet };
+    client = {
+      estimateAndSetComputeUnitLimit,
+      rpc,
+      rpcSubscriptions,
+      sendAndConfirmTransaction,
+      wallet,
+    };
   }
   return client;
+}
+
+function estimateAndSetComputeUnitLimitFactory(
+  ...params: Parameters<typeof estimateComputeUnitLimitFactory>
+) {
+  const estimateComputeUnitLimit = estimateComputeUnitLimitFactory(...params);
+  return async <
+    T extends BaseTransactionMessage & TransactionMessageWithFeePayer
+  >(
+    transactionMessage: T
+  ) => {
+    const computeUnitsEstimate = await estimateComputeUnitLimit(
+      transactionMessage
+    );
+    return appendTransactionMessageInstruction(
+      getSetComputeUnitLimitInstruction({ units: computeUnitsEstimate }),
+      transactionMessage
+    );
+  };
 }
